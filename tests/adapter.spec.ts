@@ -16,7 +16,7 @@
  *
  * @module dsh-connect-codearts/tests/adapter
  */
-import { BlockAssembler } from '@deepseek-ai/dsh-llm'
+import { BlockAssembler, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -283,5 +283,79 @@ describe('stream with images and tool calls', () => {
       { type: 'tool-call', id: 'call-a', name: 'first', arguments: '{"a":1}' },
       { type: 'tool-call', id: 'call-b', name: 'second', arguments: '{"b":2}' },
     ])
+  })
+})
+
+
+describe('HTTP 200 SSE gateway overload', () => {
+  const message = 'The concurrency limit has been exceeded due to overload protection, please reduce your request rate and try again later.'
+  const policy = resolveRetryPolicy(undefined, 'test retry policy')
+  const retryableCodes = policy.mode === 'normal' ? policy.retryableCodes : []
+  const start = (frames: object[]) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      new Response(frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join(''), {
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+    )
+    const adapter = new CodeArtsAdapter({
+      client: new CodeArtsUpstreamClient({ fetchImpl }),
+      credentials: async () => ({ accessKey: 'fixture-ak', secretKey: 'fixture-sk' }),
+      catalog: () => [entry()],
+      thinkingVariants: () => new Map(),
+      hiddenModels: () => new Set(),
+      defaultEfforts: () => new Map(),
+    })
+    const iterator = adapter.stream({
+      provider: CODEARTS_PROVIDER,
+      model: 'test-model',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+    })
+    return { iterator, fetchImpl }
+  }
+
+  it.each([
+    { error_code: 'UPSTREAM_OVERLOAD', error_msg: message },
+    { error_msg: message },
+    { error: { message } },
+  ])('gives the host a retry-eligible code and delay before output (%j)', async (frame) => {
+    const { iterator, fetchImpl } = start([frame])
+    const err = await iterator.next().catch((error: unknown) => error) as { failure?: Record<string, unknown> }
+    expect(err.failure).toMatchObject({ code: 'RATE_LIMIT', providerRetryAfterMs: 3000 })
+    expect(retryableCodes).toContain(err.failure?.code)
+    expect(fetchImpl).toHaveBeenCalledOnce() // retry execution belongs to the host
+  })
+
+  it.each([
+    [{ delta: { content: 'partial' } }, 'text-delta'],
+    [{ delta: { reasoning_content: 'partial' } }, 'reasoning-delta'],
+    [{ delta: { tool_calls: [{ index: 0, id: 'call-1', function: { name: 'preview', arguments: '{}' } }] } }, 'tool-call-delta'],
+  ])('does not offer a normal-policy retry after a %s output frame', async (choice, eventType) => {
+    const { iterator, fetchImpl } = start([{ choices: [choice] }, { error_msg: message }])
+    expect((await iterator.next()).value).toMatchObject({ type: 'block-start' })
+    expect((await iterator.next()).value).toMatchObject({ type: eventType })
+    const err = await iterator.next().catch((error: unknown) => error) as { failure?: Record<string, unknown> }
+    expect(err.failure).toMatchObject({ code: 'CODEARTS_RATE_LIMIT_AFTER_OUTPUT' })
+    expect(err.failure).not.toHaveProperty('providerRetryAfterMs')
+    expect(retryableCodes).not.toContain(err.failure?.code)
+    expect(fetchImpl).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the existing coded Chinese inline limit contract unchanged', async () => {
+    const { iterator } = start([{ error_code: 'TM.00001041', error_msg: '并发会话数已达上限' }])
+    await expect(iterator.next()).rejects.toMatchObject({
+      failure: { code: 'TM.00001041', providerRetryAfterMs: 3000 },
+    })
+  })
+
+  it.each([
+    ['InferHub.4004', 'benefit not found'],
+    ['ODD_ERROR', 'unexpected gateway diagnostic'],
+    ['OVERLOAD_CONFIG_ERROR', 'overload protection configuration is unavailable'],
+  ])('keeps unrelated SSE errors out of the default retry policy (%s)', async (code, message) => {
+    const { iterator } = start([{ error_code: code, error_msg: message }])
+    const err = await iterator.next().catch((error: unknown) => error) as { failure?: Record<string, unknown> }
+    expect(err.failure).toMatchObject({ code })
+    expect(err.failure).not.toHaveProperty('providerRetryAfterMs')
+    expect(retryableCodes).not.toContain(code)
   })
 })

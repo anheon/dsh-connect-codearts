@@ -589,7 +589,8 @@ export class CodeArtsUpstreamClient {
         const parsed = parseChunk(event.payload)
         if (parsed.inlineError !== undefined) {
           const { code, message } = parsed.inlineError
-          const failure = chatFailure(200, JSON.stringify({ error_code: code, error_msg: message }), serialized.bytes)
+          const detail = code === '' ? message : JSON.stringify({ error_code: code, error_msg: message })
+          const failure = chatFailure(200, detail, serialized.bytes)
           this.#log(`upstream inline error: ${failure.error.code}`)
           return failure
         }

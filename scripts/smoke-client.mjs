@@ -65,15 +65,22 @@ const localeNamespaces = new Map()
 let bindCallCount = 0
 
 const makeContext = () => {
+  const effects = []
+  const slotDisposers = []
   const slots = {
     inject(key, callback) {
       // 宿主语义：注入回调在槽位可用时执行，返回 disposer。
       const disposer = callback()
-      return typeof disposer === 'function' ? disposer : () => {}
+      if (typeof disposer === 'function') slotDisposers.push(disposer)
+      return disposer ?? (() => {})
     },
     register(registration, component) {
-      registrations.push({ registration, component })
-      return () => {}
+      const entry = { registration, component }
+      registrations.push(entry)
+      return () => {
+        const index = registrations.indexOf(entry)
+        if (index !== -1) registrations.splice(index, 1)
+      }
     },
   }
 
@@ -90,8 +97,18 @@ const makeContext = () => {
       if (languages.length === 0) {
         throw new TypeError(`locale.register(${ns}): 字典为空`)
       }
-      localeNamespaces.set(ns, dicts)
-      return () => {}
+      const existing = localeNamespaces.get(ns)
+      const duplicate = languages.find((language) => existing && Object.hasOwn(existing, language))
+      if (duplicate !== undefined) {
+        throw new Error(`locale namespace "${ns}" already has locale "${duplicate}"`)
+      }
+      const current = { ...existing, ...dicts }
+      localeNamespaces.set(ns, current)
+      return () => {
+        if (localeNamespaces.get(ns) !== current) return
+        if (existing === undefined) localeNamespaces.delete(ns)
+        else localeNamespaces.set(ns, existing)
+      }
     },
     bind(ns) {
       bindCallCount += 1
@@ -121,6 +138,15 @@ const makeContext = () => {
   return {
     slots,
     locale,
+    effect(execute) {
+      const dispose = execute()
+      if (typeof dispose === 'function') effects.push(dispose)
+    },
+    dispose() {
+      mountComposer = undefined
+      for (const dispose of slotDisposers.splice(0).reverse()) dispose()
+      for (const dispose of effects.splice(0).reverse()) dispose()
+    },
     inject(deps, callback) {
       check('积分胶囊等待模型目录服务', deps.includes('modelDirectories'))
       mountComposer = () => callback({
@@ -265,14 +291,48 @@ if (typeof moduleExports?.apply === 'function') {
     `缺 ${missing.length} 个：${missing.slice(0, 8).join(', ')}${missing.length > 8 ? ' …' : ''}\n    宿主 t() 找不到 key 时返回原文，界面上就会出现这些 key。`,
   )
   notes.push(`组件共用到 ${usedKeys.size} 个 t() key，字典 ${Object.keys(zh0).length} 个词条`)
+
+  notes.push(`首次挂载槽位：${slotNames.join(', ')}；字典：zh ${Object.keys(zh0).length} / en ${Object.keys(dicts0.en ?? {}).length} 个词条`)
+  const ns = [...localeNamespaces.keys()][0]
+  const dicts = localeNamespaces.get(ns)
+  ctx.dispose()
+  check('卸载后注销自己注册的字典', !localeNamespaces.has(ns))
+  check('卸载后清空原有槽位', registrations.length === 0)
+
+  const remount = makeContext()
+  moduleExports.apply(remount)
+  const settings = () => registrations.filter(({ registration }) => registration.name === 'settings.section')
+  check('重载后只注册一个设置入口', settings().length === 1)
+  check('重载后设置入口仍有翻译', typeof settings()[0]?.registration.label() === 'string' &&
+    settings()[0].registration.label() !== 'panel.title')
+  remount.dispose()
+
+  if (dicts !== undefined && !localeNamespaces.has(ns)) {
+    // 旧版遗留字典可复用，但新挂载不拥有它，卸载时不能删除。
+    const older = makeContext()
+    const unregisterOlder = older.locale.register(ns, dicts)
+    const fallback = makeContext()
+    moduleExports.apply(fallback)
+    check('已有同名字典仍注册设置入口', settings().length === 1)
+    check('复用同名字典时仍显示译文', settings()[0]?.registration.label() === dicts.zh['panel.title'])
+    fallback.dispose()
+    check('卸载时不删除旧实例持有的字典', localeNamespaces.has(ns))
+    unregisterOlder()
+
+    const unregisterZh = older.locale.register(ns, { zh: dicts.zh })
+    const partial = makeContext()
+    moduleExports.apply(partial)
+    check('遗留字典只有中文时补齐英文', localeNamespaces.get(ns)?.en === dicts.en)
+    partial.dispose()
+    check('只卸载本实例补齐的英文', !localeNamespaces.get(ns)?.en && localeNamespaces.get(ns)?.zh === dicts.zh)
+    unregisterZh()
+  }
 }
 
 // ─── 结论 ───────────────────────────────────────────────────────────────────
 if (problems.length === 0) {
   console.log('✓ lib/client.js 运行时冒烟通过')
-  console.log(`  注册了 ${registrations.length} 个槽位：${registrations.map((r) => r.registration?.name).join(', ')}`)
-  const dicts = [...localeNamespaces.values()][0] ?? {}
-  console.log(`  字典：zh ${Object.keys(dicts.zh ?? {}).length} 个键 / en ${Object.keys(dicts.en ?? {}).length} 个键`)
+  console.log('  已检查首次挂载、卸载后重挂载与遗留字典复用')
   for (const note of notes) console.log(`  提示：${note}`)
   process.exitCode = 0
 } else {
