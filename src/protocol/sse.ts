@@ -21,6 +21,8 @@
  * （凭据过期、账号没有该模型权益、参数非法）毫无关系，而且会被当成网络故障
  * 参与重试，最后还可能触发模型熔断。
  */
+import { isGatewayOverloadMessage } from './errors.ts'
+
 export interface InlineStreamError {
   readonly code: string
   readonly message: string
@@ -88,19 +90,25 @@ export const inlineErrorOf = (payload: string): InlineStreamError | undefined =>
   const flatCode = record['error_code']
   const flatMessage = record['error_msg']
   if (typeof flatCode === 'string' && flatCode !== '') {
-    return {
-      code: flatCode,
-      message: typeof flatMessage === 'string' ? flatMessage : flatCode,
-    }
+    return { code: flatCode, message: typeof flatMessage === 'string' ? flatMessage : flatCode }
   }
 
   const nested = record['error']
+  let nestedMessage: unknown
   if (typeof nested === 'object' && nested !== null) {
     const nestedRecord = nested as Record<string, unknown>
     const code = nestedRecord['code']
-    const message = nestedRecord['message']
+    nestedMessage = nestedRecord['message']
     if (typeof code === 'string' && code !== '') {
-      return { code, message: typeof message === 'string' ? message : code }
+      return { code, message: typeof nestedMessage === 'string' ? nestedMessage : code }
+    }
+  }
+
+  // A code-less diagnostic is not normally terminal. Recognize only the
+  // known overload message, and never let it override an explicit code.
+  for (const message of [flatMessage, nestedMessage]) {
+    if (typeof message === 'string' && isGatewayOverloadMessage(message)) {
+      return { code: '', message }
     }
   }
 

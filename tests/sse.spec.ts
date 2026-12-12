@@ -107,6 +107,19 @@ describe('inlineErrorOf', () => {
   it('不是合法 JSON 时不算错误（可能是 keep-alive 文本）', () => {
     expect(inlineErrorOf('not json')).toBeUndefined()
   })
+
+  it('保留带业务码的错误，不被无业务码提示遮盖', () => {
+    const nested = { code: 'InferHub.4004', message: 'benefit not found' }
+    expect(inlineErrorOf(JSON.stringify({ error_msg: 'concurrency limit has been exceeded', error: nested })))
+      .toEqual(nested)
+  })
+
+  it('不把带用量的无业务码非过载提示识别为错误', () => {
+    expect(inlineErrorOf(JSON.stringify({
+      error_msg: 'upstream diagnostic',
+      usage: { prompt_tokens: 1 },
+    }))).toBeUndefined()
+  })
 })
 
 describe('parseChunk', () => {

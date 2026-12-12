@@ -176,6 +176,11 @@ export const classifyBusinessRejection = (text: string): ClassifiedError => {
 
 const matches = (haystack: string, pattern: RegExp): boolean => pattern.test(haystack)
 
+/** The gateway's explicit English overload response, not any mention of overload. */
+export const isGatewayOverloadMessage = (message: string): boolean =>
+  /\bconcurrency limit has been exceeded\b/i.test(message) ||
+  (/\boverload protection\b/i.test(message) && /\breduce your request rate\b/i.test(message))
+
 /**
  * 把 HTTP 状态码 + 响应体文本分类成带建议的结构。
  *
@@ -249,17 +254,19 @@ export const classifyError = (status: number, text: string): ClassifiedError => 
   }
 
   // 5. 限流：值得退避重试。
-  if (matches(haystack, /TM\.00001041|并发会话|rate limit|ModelArts\.81101|ModelArts\.81114|too many requests/i) || status === 429) {
+  const isGatewayOverload = isGatewayOverloadMessage(detail.message)
+  if (isGatewayOverload || matches(haystack, /TM\.00001041|并发会话|rate limit|ModelArts\.81101|ModelArts\.81114|too many requests/i) || status === 429) {
     return {
       kind: 'rate_limited',
       code: detail.code || 'RATE_LIMITED',
       message: detail.message,
       retryable: true,
       retryAfterMs: 3_000,
-      hint:
-        '网关在限流。上游文案里的「并发会话数已达上限」具有误导性 —— 实测串行单请求、\n' +
-        '间隔数秒、客户端进程数为 0 时同样会触发，它是网关侧的节奏控制而不是真的并发\n' +
-        '占满。插件会自动退避重试，通常十几秒内恢复。',
+      hint: isGatewayOverload
+        ? '码道网关暂时过载，请稍后重试或降低请求频率。'
+        : '网关在限流。上游文案里的「并发会话数已达上限」具有误导性 —— 实测串行单请求、\n' +
+          '间隔数秒、客户端进程数为 0 时同样会触发，它是网关侧的节奏控制而不是真的并发\n' +
+          '占满。插件会自动退避重试，通常十几秒内恢复。',
     }
   }
 

@@ -30,6 +30,7 @@ import type {
 import { LlmAdapter, LlmError, offloadedImageText, ReasoningEffortId as brandEffort } from '@deepseek-ai/dsh-llm'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 
+import { isGatewayOverloadMessage } from './protocol/errors.ts'
 import { buildUpstreamBody, clampMaxTokens, normalizeContent, upstreamRole } from './protocol/body.ts'
 import type { UpstreamContentPart, UpstreamMessage } from './protocol/body.ts'
 import type { CodeArtsCredentials } from './protocol/sign.ts'
@@ -529,6 +530,24 @@ export class CodeArtsAdapter extends LlmAdapter {
 
     // 上游报错（含内联错误与空流）：转成 LlmError 抛出去，保住业务码。
     if (outcome !== undefined && outcome.ok === false) {
+      // Inline errors arrive in HTTP 200 and have no failing transport status.
+      // DSH's default policy matches RATE_LIMIT, not vendor codes or RATE_LIMITED.
+      if (outcome.status === undefined && outcome.error.kind === 'rate_limited' &&
+        isGatewayOverloadMessage(outcome.error.message)) {
+        if (nextIndex > 0) {
+          throw LlmError.fromFailure({
+            code: 'CODEARTS_RATE_LIMIT_AFTER_OUTPUT',
+            message: '码道网关在输出途中限流或过载，本轮可能不完整。请稍后手动重试。',
+          })
+        }
+        throw LlmError.fromFailure({
+          code: 'RATE_LIMIT',
+          message: outcome.error.hint,
+          ...(outcome.error.retryAfterMs === undefined
+            ? {}
+            : { providerRetryAfterMs: outcome.error.retryAfterMs }),
+        })
+      }
       throw LlmError.fromFailure({
         message: outcome.error.hint,
         code: outcome.error.code,

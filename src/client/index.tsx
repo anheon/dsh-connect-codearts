@@ -47,6 +47,7 @@ interface ModelDirectories {
 
 /** 最小可用的宿主上下文形状。全部用可选字段，缺失时降级而不是崩。 */
 interface ClientContext {
+  effect?(register: () => () => void, label?: string): unknown
   inject?(services: string[], callback: (scope: ClientContext) => void): unknown
   get?(name: 'modelDirectories'): ModelDirectories | undefined
   locale?: {
@@ -76,14 +77,47 @@ export const apply = (ctx: ClientContext): void => {
       return
     }
 
-    locale.register(CODEARTS_LOCALE_NS, dictionaries)
-    const t = locale.bind(CODEARTS_LOCALE_NS)
-
     const slots = ctx.slots
     if (slots === undefined) {
       console.error('[dsh-connect-codearts] 宿主没有提供 slots 服务，客户端卡片未注册')
       return
     }
+    const isDuplicate = (error: unknown, language: string) =>
+      error instanceof Error &&
+      error.message === `locale namespace "${CODEARTS_LOCALE_NS}" already has locale "${language}"`
+    const registerDictionaries = () => {
+      try {
+        return locale.register(CODEARTS_LOCALE_NS, dictionaries)
+      } catch (error) {
+        if (!Object.keys(dictionaries).some((language) => isDuplicate(error, language))) throw error
+      }
+
+      // The host rejects the entire batch when even one locale exists.
+      // Reuse those entries, but fill and own any missing languages.
+      const disposers: (() => void)[] = []
+      const dispose = () => {
+        for (const unregister of disposers.splice(0).reverse()) unregister()
+      }
+      try {
+        for (const [language, dictionary] of Object.entries(dictionaries)) {
+          try {
+            disposers.push(locale.register(CODEARTS_LOCALE_NS, { [language]: dictionary }))
+          } catch (error) {
+            if (!isDuplicate(error, language)) throw error
+          }
+        }
+      } catch (error) {
+        dispose()
+        throw error
+      }
+      return dispose
+    }
+    if (typeof ctx.effect === 'function') {
+      ctx.effect(registerDictionaries, 'dsh-connect-codearts: settings dictionaries')
+    } else {
+      registerDictionaries()
+    }
+    const t = locale.bind(CODEARTS_LOCALE_NS)
 
     /**
      * `settings.section`：设置页左侧导航的一项 + 内容区。
