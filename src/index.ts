@@ -40,6 +40,7 @@ import {
   registerSettingsRoute,
   registerStatusRoute,
   registerWelfareClaimRoute,
+  routeAuthorization,
 } from './web-status.ts'
 import type { PreferencesPatch, PreferencesSnapshot, SettingsSnapshot } from './protocol/types.ts'
 import type { WelfareSnapshot } from './web-status.ts'
@@ -562,8 +563,7 @@ export function apply(ctx: Context, config: Config): void {
       requestRejection?: (request: IncomingMessage) => 401 | 403 | undefined
     } | undefined
     const authorization = {
-      authorize: (request: IncomingMessage): 401 | 403 | 503 | undefined =>
-        connection?.requestRejection === undefined ? 503 : connection.requestRejection(request),
+      authorize: routeAuthorization(connection?.requestRejection?.bind(connection)),
     }
 
     const dispose = registerStatusRoute(webCtx, {

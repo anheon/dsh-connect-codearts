@@ -93,20 +93,34 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $archive = (Resolve-Path release.tgz).Path
           $sandbox = Join-Path $env:RUNNER_TEMP 'dsh-smoke'
-          $version = $env:DSH_SMOKE_VERSION
-          if (-not $version -and $env:PACKAGE_NAME -ne 'dsh-sift-kb') { $version = '0.2.2-rc.5' }
-          if ($version) {
-            $tools = Join-Path $sandbox tools
-            npm.cmd install --prefix $tools --no-audit --no-fund "@deepseek-ai/dsh@$version" 'pnpm@10.33.0'
-            $bin = Join-Path $tools 'node_modules/.bin'
-            $env:Path = "$bin;$env:Path"
-            $env:DSH_HOME = Join-Path $sandbox home
-            dsh.cmd plugin --profile release-check add $archive
-            $schema = dsh.cmd --profile release-check --dump-config-schema | Out-String
-            if (-not $schema.Contains($env:PACKAGE_NAME)) { throw 'DSH did not load the plugin bundle' }
-            $profile = Join-Path $env:DSH_HOME 'profiles/release-check'
-            $profileManifest = Get-Content -Raw (Join-Path $profile 'package.json') | ConvertFrom-Json
-            if ($env:PACKAGE_NAME -notin $profileManifest.dsh.profile.bundles) { throw 'DSH did not register the plugin bundle' }
+          $versions = @()
+          if ($env:PACKAGE_NAME -eq 'dsh-connect-codearts') {
+            $versions += '0.2.2-rc.5', '0.3.0-rc.1'
+          } elseif (-not $env:DSH_SMOKE_VERSION -and $env:PACKAGE_NAME -ne 'dsh-sift-kb') {
+            $versions += '0.2.2-rc.5'
+          }
+          if ($env:DSH_SMOKE_VERSION) { $versions += $env:DSH_SMOKE_VERSION }
+          if ($versions.Count) {
+            $originalPath = $env:Path
+            foreach ($version in ($versions | Select-Object -Unique)) {
+              $tools = Join-Path $sandbox "tools-$version"
+              $env:Path = $originalPath
+              npm.cmd install --prefix $tools --no-audit --no-fund "@deepseek-ai/dsh@$version" 'pnpm@10.33.0'
+              $bin = Join-Path $tools 'node_modules/.bin'
+              $env:Path = "$bin;$originalPath"
+              $env:DSH_HOME = Join-Path $sandbox "home-$version"
+              if ($env:PACKAGE_NAME -eq 'dsh-connect-codearts') {
+                $cli = Join-Path $tools 'node_modules/@deepseek-ai/dsh/lib/bin.js'
+                node scripts/smoke-dsh-web.mjs $cli $archive
+                continue
+              }
+              dsh.cmd plugin --profile release-check add $archive
+              $schema = dsh.cmd --profile release-check --dump-config-schema | Out-String
+              if (-not $schema.Contains($env:PACKAGE_NAME)) { throw "DSH $version did not load the plugin bundle" }
+              $profile = Join-Path $env:DSH_HOME 'profiles/release-check'
+              $profileManifest = Get-Content -Raw (Join-Path $profile 'package.json') | ConvertFrom-Json
+              if ($env:PACKAGE_NAME -notin $profileManifest.dsh.profile.bundles) { throw "DSH $version did not register the plugin bundle" }
+            }
           } else {
             # Sift's published engines.dsh range excludes the available CLI prereleases.
             Write-Output '::notice::Install and import smoke only. Set DSH_SMOKE_VERSION once a compatible CLI is available.'

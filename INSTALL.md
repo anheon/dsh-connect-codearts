@@ -2,7 +2,7 @@
 
 ## 安装 DSH 插件
 
-使用 DeepSeek Harness 0.2.2，最低版本为 0.2.2-rc.5。桌面端可在「设置 → 插件管理 → 添加插件」中输入包名，或选择下载的 `.tgz` 文件。安装后重启相应的 DSH profile。
+本版本支持 DeepSeek Harness 0.2.2-rc.5 起的 0.2.2 系列，以及 0.3.0-rc.1；未验证的 0.3.x 版本不在此范围内。桌面端可在「设置 → 插件管理 → 添加插件」中输入包名，或选择下载的 `.tgz` 文件。安装后重启相应的 DSH profile。
 
 安装已公开的 npm 版本时，也可以使用 DSH CLI。
 
@@ -12,10 +12,10 @@ dsh plugin --profile desktop add dsh-connect-codearts
 
 若命令提示桌面 profile 正在运行，先退出 DSH 桌面端。Web 用户可将 `desktop` 替换为自己的 profile 名称。DSH 安装方式见 [官方插件打包与安装文档](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/develop/basic/publish.md)。
 
-安装本地发布包时，在包含包的目录执行以下命令。
+安装本地发布包时，在包含包的目录执行以下命令，并将示例文件名换成实际下载的文件名。
 
 ```sh
-dsh plugin --profile desktop add ./dsh-connect-codearts-0.1.5.tgz
+dsh plugin --profile desktop add ./dsh-connect-codearts-版本号.tgz
 ```
 
 ## 配置凭据

@@ -64,7 +64,22 @@ export interface WelfareClaimResult {
   readonly error?: string
 }
 
-type RouteAuthorization = (request: IncomingMessage) => 401 | 403 | 503 | undefined
+/** DSH 0.3 supplies an authenticated Peer to a required WebRoute handler. */
+interface RoutePeer {
+  readonly principal: { readonly kind: string }
+  readonly signal: AbortSignal
+}
+
+type RouteAuthorization = (request: IncomingMessage, peer?: RoutePeer) => 401 | 403 | 503 | undefined
+
+/** 0.2 verifies the request directly; 0.3 verifies it before dispatching to us. */
+export const routeAuthorization = (legacy?: (request: IncomingMessage) => 401 | 403 | undefined): RouteAuthorization =>
+  (request, peer) => {
+    if (legacy !== undefined) return legacy(request)
+    if (peer === undefined) return 503
+    if (peer.signal.aborted) return 401
+    return peer.principal.kind === 'owner' ? undefined : 403
+  }
 
 /** 路由要读的运行时状态。 */
 export interface StatusRouteDeps {
@@ -142,7 +157,8 @@ interface WebServer {
   register(route: {
     kind: 'exact'
     path: string
-    handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>
+    auth: 'required'
+    handler: (req: IncomingMessage, res: ServerResponse, peer?: RoutePeer) => Promise<void>
   }): () => void
 }
 
@@ -153,15 +169,16 @@ const webServerOf = (ctx: Context): WebServer | undefined =>
 const authorizeRoute = (
   req: IncomingMessage,
   authorize: RouteAuthorization,
+  peer?: RoutePeer,
 ): ReturnType<RouteAuthorization> => {
-  const peer = req.socket.remoteAddress
+  const remoteAddress = req.socket.remoteAddress
   const host = req.headers.host
   if (
-    (peer !== '127.0.0.1' && peer !== '::1' && peer !== '::ffff:127.0.0.1') ||
+    (remoteAddress !== '127.0.0.1' && remoteAddress !== '::1' && remoteAddress !== '::ffff:127.0.0.1') ||
     host === undefined ||
     !/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i.test(host)
   ) return 403
-  return authorize(req)
+  return authorize(req, peer)
 }
 
 /** 校验浏览器来源。DSH 桌面桥移除 Origin，由专用请求头保护其 JSON 写请求。 */
@@ -169,8 +186,9 @@ const authorizeWrite = (
   req: IncomingMessage,
   webServer: WebServer,
   authorize: RouteAuthorization,
+  peer?: RoutePeer,
 ): ReturnType<RouteAuthorization> | 415 => {
-  const rejected = authorizeRoute(req, authorize)
+  const rejected = authorizeRoute(req, authorize, peer)
   if (rejected !== undefined) return rejected
   const fetchSite = req.headers['sec-fetch-site']
   if (fetchSite !== undefined && fetchSite !== 'same-origin') return 403
@@ -222,12 +240,13 @@ export const registerStatusRoute = (ctx: Context, deps: StatusRouteDeps): (() =>
   return webServer.register({
     kind: 'exact',
     path: CODEARTS_STATUS_PATH,
-    handler: async (req: IncomingMessage, res: ServerResponse) => {
+    auth: 'required',
+    handler: async (req, res, peer) => {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         sendJson(res, 405, { error: 'method not allowed' })
         return
       }
-      const rejected = authorizeRoute(req, deps.authorize)
+      const rejected = authorizeRoute(req, deps.authorize, peer)
       if (rejected !== undefined) {
         sendJson(res, rejected, { error: rejectionMessage(rejected) })
         return
@@ -348,12 +367,13 @@ export const registerSettingsRoute = (
   return webServer.register({
     kind: 'exact',
     path: CODEARTS_SETTINGS_PATH,
-    handler: async (req: IncomingMessage, res: ServerResponse) => {
+    auth: 'required',
+    handler: async (req, res, peer) => {
       if (req.method !== 'POST') {
         sendJson(res, 405, { ok: false, error: 'method not allowed' })
         return
       }
-      const rejected = authorizeWrite(req, webServer, deps.authorize)
+      const rejected = authorizeWrite(req, webServer, deps.authorize, peer)
       if (rejected !== undefined) {
         sendJson(res, rejected, { ok: false, error: rejectionMessage(rejected) })
         return
@@ -408,12 +428,13 @@ export const registerPreferencesRoute = (
   return webServer.register({
     kind: 'exact',
     path: CODEARTS_PREFERENCES_PATH,
-    handler: async (req: IncomingMessage, res: ServerResponse) => {
+    auth: 'required',
+    handler: async (req, res, peer) => {
       if (req.method !== 'POST') {
         sendJson(res, 405, { ok: false, error: 'method not allowed' })
         return
       }
-      const rejected = authorizeWrite(req, webServer, deps.authorize)
+      const rejected = authorizeWrite(req, webServer, deps.authorize, peer)
       if (rejected !== undefined) {
         sendJson(res, rejected, { ok: false, error: rejectionMessage(rejected) })
         return
@@ -496,13 +517,14 @@ export const registerWelfareClaimRoute = (
   return webServer.register({
     kind: 'exact',
     path: CODEARTS_WELFARE_CLAIM_PATH,
-    handler: async (req: IncomingMessage, res: ServerResponse) => {
+    auth: 'required',
+    handler: async (req, res, peer) => {
       // POST 是硬要求：GET 会被预取，HEAD 会被健康检查打到。
       if (req.method !== 'POST') {
         sendJson(res, 405, { ok: false, error: 'method not allowed' })
         return
       }
-      const rejected = authorizeWrite(req, webServer, deps.authorize)
+      const rejected = authorizeWrite(req, webServer, deps.authorize, peer)
       if (rejected !== undefined) {
         sendJson(res, rejected, { ok: false, error: rejectionMessage(rejected) })
         return

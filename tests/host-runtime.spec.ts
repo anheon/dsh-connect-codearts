@@ -11,9 +11,10 @@ import { loadLocalState, localStatePath, saveLocalState } from '../src/local-sta
 import { CODEARTS_SETTINGS_PATH, CODEARTS_WRITE_REQUEST_HEADER } from '../src/protocol/types.ts'
 import type { QuickSettings } from '../src/protocol/types.ts'
 import { CodeArtsUpstreamClient } from '../src/upstream.ts'
-import { CODEARTS_PREFERENCES_PATH } from '../src/web-status.ts'
+import { CODEARTS_PREFERENCES_PATH, CODEARTS_STATUS_PATH, CODEARTS_WELFARE_CLAIM_PATH } from '../src/web-status.ts'
 
-type Handler = (req: IncomingMessage, res: ServerResponse) => Promise<void>
+type Peer = { principal: { kind: string }; signal: AbortSignal }
+type Handler = (req: IncomingMessage, res: ServerResponse, peer?: Peer) => Promise<void>
 type Discover = (request: { provider?: string }) => Promise<readonly { id: string }[]>
 
 const firstKey = 'FIXTUREKEY0000000001'
@@ -48,8 +49,9 @@ afterEach(async () => {
   await rmdir(stateHome)
 })
 
-const boot = (autoCheckin: boolean, live?: { revision: number; values: QuickSettings }) => {
+const boot = (autoCheckin: boolean, live?: { revision: number; values: QuickSettings }, host: '0.2' | '0.3' = '0.2') => {
   const routes = new Map<string, Handler>()
+  const routePolicies = new Map<string, string>()
   let onSettingsUpdated: ((namespace: string) => void) | undefined
   const mutate = vi.fn(async (
     namespace: string,
@@ -81,10 +83,11 @@ const boot = (autoCheckin: boolean, live?: { revision: number; values: QuickSett
     inject(_services: string[], register: (webCtx: object) => void) {
       register({
         effect,
-        get: () => ({ requestRejection: () => undefined }),
+        get: () => host === '0.2' ? { requestRejection: () => undefined } : {},
         webServer: {
           protocol: 'http:',
-          register: ({ path, handler }: { path: string; handler: Handler }) => {
+          register: ({ path, handler, auth }: { path: string; handler: Handler; auth: string }) => {
+            routePolicies.set(path, auth)
             routes.set(path, handler)
             return () => { routes.delete(path) }
           },
@@ -106,19 +109,22 @@ const boot = (autoCheckin: boolean, live?: { revision: number; values: QuickSett
     }),
   })
   if (poll === undefined || discover === undefined) throw new Error('Plugin registration incomplete')
-  return { routes, poll, discover, mutate }
+  return { routes, routePolicies, poll, discover, mutate }
 }
 
-const requestPreferences = async (handler: Handler, patch: unknown) => {
+const requestPreferences = async (handler: Handler, patch: unknown, options: {
+  peer?: Peer; method?: string; origin?: string; remoteAddress?: string
+} = {}) => {
   const req = {
-    method: 'POST',
+    method: options.method ?? 'POST',
     headers: {
       host: '127.0.0.1:12345',
       // 桌面转发会移除 Origin 和 Sec-Fetch-Site。
       [CODEARTS_WRITE_REQUEST_HEADER]: '1',
       'content-type': 'application/json',
+      origin: options.origin,
     },
-    socket: { remoteAddress: '127.0.0.1' },
+    socket: { remoteAddress: options.remoteAddress ?? '127.0.0.1' },
     async *[Symbol.asyncIterator]() {
       yield Buffer.from(JSON.stringify(patch))
     },
@@ -129,7 +135,7 @@ const requestPreferences = async (handler: Handler, patch: unknown) => {
     writeHead(code: number) { status = code },
     end(text: string) { body = JSON.parse(text) },
   }
-  await handler(req as never, res as never)
+  await handler(req as never, res as never, options.peer)
   return { status, body }
 }
 
@@ -158,6 +164,32 @@ describe('plugin runtime', () => {
     for (const key of ['showCredits', 'pollIntervalMs', 'defaultEfforts']) {
       expect(Config.dict?.[key]?.meta.volatile).toBe(true)
     }
+  })
+
+  it('uses authenticated owner peers on DSH 0.3, without weakening loopback or write checks', async () => {
+    vi.spyOn(CodeArtsUpstreamClient.prototype, 'listModels').mockResolvedValue([model])
+    vi.spyOn(CodeArtsUpstreamClient.prototype, 'welfareItems').mockResolvedValue([])
+    const claim = vi.spyOn(CodeArtsUpstreamClient.prototype, 'claimWelfare')
+    const values = { showCredits: true, pollIntervalMs: 300_000, defaultEfforts: {} }
+    const host = boot(false, { revision: 0, values }, '0.3')
+    await host.discover({})
+    const paths = [CODEARTS_STATUS_PATH, CODEARTS_SETTINGS_PATH, CODEARTS_PREFERENCES_PATH, CODEARTS_WELFARE_CLAIM_PATH]
+    expect(paths.map(path => host.routePolicies.get(path))).toEqual(Array(4).fill('required'))
+
+    const peer: Peer = { principal: { kind: 'owner' }, signal: new AbortController().signal }
+    const status = host.routes.get(CODEARTS_STATUS_PATH)!
+    expect(await requestPreferences(status, null, { method: 'GET', peer })).toMatchObject({ status: 200 })
+    expect(await requestPreferences(status, null, { method: 'GET', peer, remoteAddress: '192.0.2.1' })).toMatchObject({ status: 403 })
+
+    for (const path of paths.slice(1)) {
+      const handler = host.routes.get(path)!
+      expect(await requestPreferences(handler, {})).toMatchObject({ status: 503 })
+      expect(await requestPreferences(handler, {}, { peer: { ...peer, signal: AbortSignal.abort() } })).toMatchObject({ status: 401 })
+      expect(await requestPreferences(handler, {}, { peer: { ...peer, principal: { kind: 'guest' } } })).toMatchObject({ status: 403 })
+      expect(await requestPreferences(handler, {}, { peer, origin: 'https://different.example' })).toMatchObject({ status: 403 })
+    }
+    expect(host.mutate).not.toHaveBeenCalled()
+    expect(claim).not.toHaveBeenCalled()
   })
 
   it('uses the user home when DSH_HOME is absent or blank', () => {
