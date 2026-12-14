@@ -95,7 +95,12 @@ jobs:
           $sandbox = Join-Path $env:RUNNER_TEMP 'dsh-smoke'
           $versions = @()
           if ($env:PACKAGE_NAME -eq 'dsh-connect-codearts') {
-            $versions += '0.2.2-rc.5', '0.3.0-rc.1'
+            $versions += '0.2.2-rc.5', '0.3.0-rc.2'
+            # Check the current upstream default and candidate, not just historically tested builds.
+            $distTags = npm.cmd view '@deepseek-ai/dsh' dist-tags --json --registry 'https://registry.npmjs.org' | Out-String | ConvertFrom-Json
+            if (-not $distTags.latest) { throw 'DSH npm manifest has no latest tag' }
+            $versions += $distTags.latest
+            if ($distTags.next) { $versions += $distTags.next }
           } elseif (-not $env:DSH_SMOKE_VERSION -and $env:PACKAGE_NAME -ne 'dsh-sift-kb') {
             $versions += '0.2.2-rc.5'
           }
